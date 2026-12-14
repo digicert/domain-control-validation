@@ -204,4 +204,31 @@ class DcvConfigurationTest {
 
         assertEquals(mockValidator, config.getRequestTokenValidator());
     }
+
+    @Test
+    void testDnsLookupExecutorDefaultsToNull() {
+        DcvConfiguration config = new DcvConfiguration.DcvConfigurationBuilder().build();
+        assertNull(config.getDnsLookupExecutor());
+    }
+
+    @Test
+    void testDnsLookupExecutorNull() {
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+                () -> new DcvConfiguration.DcvConfigurationBuilder().dnsLookupExecutor(null).build());
+        assertEquals("dnsLookupExecutor cannot be null", exception.getMessage());
+    }
+
+    @Test
+    void testDnsLookupExecutorConfigured() {
+        java.util.concurrent.ExecutorService executorService = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            DcvConfiguration config = new DcvConfiguration.DcvConfigurationBuilder()
+                    .dnsLookupExecutor(executorService)
+                    .build();
+
+            assertEquals(executorService, config.getDnsLookupExecutor());
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
 }

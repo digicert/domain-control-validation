@@ -23,6 +23,7 @@ import org.slf4j.event.Level;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
 import java.util.stream.Collectors;
 
 /**
@@ -205,6 +206,28 @@ public class DcvConfiguration {
      * {@link com.digicert.validation.enums.DcvError#IP_ADDRESS_RESERVED}.
      */
     private boolean allowReservedIpAddresses = false;
+
+    /**
+     * Optional executor used to run independent DNS lookups concurrently.
+     * <p>
+     * When {@code null} (the default), DNS validation falls back to its original sequential
+     * behavior. When set, supported methods race their candidate lookups on this executor instead
+     * and use the result of whichever completes first; the caller retains ownership of the
+     * executor's lifecycle and this library never shuts it down.
+     * <p>
+     * This library imposes no additional timeout on lookups submitted here; it relies on the
+     * configured {@link com.digicert.validation.mpic.MpicClientInterface}/downstream MPIC service
+     * to bound each lookup's latency. A virtual-thread-per-task executor is a reasonable choice,
+     * since these lookups are I/O-bound.
+     * <p>
+     * <strong>The executor must run or visibly reject (throw {@code RejectedExecutionException} for)
+     * every task submitted to it.</strong> A silently dropped lookup blocks the validation call
+     * indefinitely. In particular, do not forcibly shut it down (e.g. {@code shutdownNow()}) while
+     * validations are outstanding (prefer a graceful {@code shutdown()}), and do not use a bounded
+     * {@code ThreadPoolExecutor} with {@code DiscardPolicy} or {@code DiscardOldestPolicy}. The default
+     * {@code AbortPolicy} is safe: a rejection falls back to sequential lookups.
+     */
+    private ExecutorService dnsLookupExecutor = null;
 
     /** Private constructor to prevent instantiation. */
     private DcvConfiguration() {
@@ -670,6 +693,45 @@ public class DcvConfiguration {
          */
         public DcvConfigurationBuilder allowReservedIpAddresses(boolean allowReservedIpAddresses) {
             dcvConfiguration.setAllowReservedIpAddresses(allowReservedIpAddresses);
+            return this;
+        }
+
+        /**
+         * Configure the library to run independent DNS lookups concurrently using the given executor.
+         * <p>
+         * If this is never called (or called with {@code null}... which is rejected), DNS validation
+         * handlers fall back to their original, fully sequential lookup behavior, unchanged.
+         * <p>
+         * When configured, handlers that need to check multiple DNS record locations submit those
+         * lookups to this executor and race them: whichever completes first is awaited first,
+         * regardless of which DNS location that is. If it already yields a conclusive (valid) result,
+         * any other lookup in flight on this executor has its future cancelled so it is never awaited
+         * or used. Otherwise the sibling lookup is awaited next and preferred if it validates; if
+         * neither validates and exactly one failed with an exception, the other (non-exceptional,
+         * invalid) result is returned as a graceful degradation rather than throwing. Every submitted
+         * future is always cancelled on every exit path so none is left running unobserved.
+         * Cancellation attempts to interrupt the lookup if it is still running, though whether the
+         * underlying MPIC client call actually responds to interruption depends on its implementation.
+         * <p>
+         * Because the lookups are raced rather than always preferring one DNS location, when both
+         * lookups would validate, which one's result is returned is non-deterministic and depends on
+         * completion timing.
+         * <p>
+         * No additional timeout is imposed on lookups submitted to this executor; the configured MPIC
+         * client implementation (and downstream MPIC service) are relied upon to bound the latency of
+         * each individual lookup.
+         * <p>
+         * The caller retains ownership of the executor's lifecycle; this library never shuts it down.
+         *
+         * @param dnsLookupExecutor the executor to use for concurrent DNS lookups
+         * @return the builder instance
+         * @throws IllegalArgumentException if dnsLookupExecutor is null
+         */
+        public DcvConfigurationBuilder dnsLookupExecutor(ExecutorService dnsLookupExecutor) {
+            if (dnsLookupExecutor == null) {
+                throw new IllegalArgumentException("dnsLookupExecutor cannot be null");
+            }
+            dcvConfiguration.setDnsLookupExecutor(dnsLookupExecutor);
             return this;
         }
 
