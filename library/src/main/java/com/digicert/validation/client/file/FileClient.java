@@ -39,8 +39,17 @@ public class FileClient implements Closeable {
     /** The log level used for logging errors related to domain control validation (DCV). */
     private final Level logLevelForDcvErrors;
 
-    /** The HTTP client used to make requests. */
-    private CloseableHttpClient httpClient;
+    /**
+     * The HTTP client used to make requests.
+     * <p>
+     * {@code volatile} so that the double-checked-locking in {@link #createHttpClient()} is safe
+     * under concurrent first-use (e.g. when a caller configures a {@code fileLookupExecutor} and
+     * the first file-validation request submits multiple concurrent lookups against a freshly
+     * constructed {@link FileClient}). Without this, racing threads could each observe a
+     * partially-published or distinct {@link CloseableHttpClient} instance, leaking connection
+     * managers.
+     */
+    private volatile CloseableHttpClient httpClient;
 
     /**
      * The user agent to include in the request headers.
@@ -134,18 +143,29 @@ public class FileClient implements Closeable {
      * Creates an HTTP client with the specified configuration.
      * <p>
      * The HTTP client is created with a custom redirect strategy, a custom DNS resolver, and a custom SSL context.
+     * <p>
+     * Uses double-checked locking against the {@code volatile httpClient} field so that concurrent
+     * first-use (e.g. multiple lookups submitted to a caller-configured {@code fileLookupExecutor})
+     * cannot race to construct and leak more than one underlying {@link CloseableHttpClient} /
+     * connection manager pair.
      *
      * @return A CloseableHttpClient instance.
      */
     CloseableHttpClient createHttpClient() {
-        if (httpClient == null) {
-            httpClient = HttpClients.custom()
-                    .setDefaultRequestConfig(getRequestConfig())
-                    .setConnectionManager(getPoolingHttpClientConnectionManager())
-                    .setRedirectStrategy(new CustomRedirectStrategy(dcvContext))
-                    .build();
+        CloseableHttpClient result = httpClient;
+        if (result == null) {
+            synchronized (this) {
+                result = httpClient;
+                if (result == null) {
+                    httpClient = result = HttpClients.custom()
+                            .setDefaultRequestConfig(getRequestConfig())
+                            .setConnectionManager(getPoolingHttpClientConnectionManager())
+                            .setRedirectStrategy(new CustomRedirectStrategy(dcvContext))
+                            .build();
+                }
+            }
         }
-        return httpClient;
+        return result;
     }
 
     /**

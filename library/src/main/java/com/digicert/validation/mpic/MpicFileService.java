@@ -10,12 +10,18 @@ import com.digicert.validation.mpic.api.dns.DnssecDetails;
 import com.digicert.validation.mpic.api.file.MpicFileResponse;
 import com.digicert.validation.mpic.api.file.PrimaryFileResponse;
 import com.digicert.validation.mpic.api.file.SecondaryFileResponse;
+import com.digicert.validation.utils.FutureUtils;
+import com.digicert.validation.utils.LookupSubmissionRejectedException;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.function.Function;
 
 import static com.digicert.validation.mpic.api.AgentStatus.FILE_SUCCESS;
 
@@ -30,23 +36,53 @@ public class MpicFileService {
     private MpicClientInterface mpicClient;
 
     /**
+     * Optional executor used to run independent file validation URL lookups concurrently.
+     * <p>
+     * When {@code null} (the default), lookups are performed sequentially. When set, candidate
+     * URLs are raced via {@link FutureUtils#race}, which owns submission and cancellation of
+     * every future on every exit path. If the executor rejects a submission, this falls back to
+     * the sequential path.
+     * <p>
+     * See {@link FutureUtils#race} for the caller contract on not forcibly shutting this executor
+     * down while validations are outstanding on it.
+     *
+     * @see com.digicert.validation.DcvConfiguration#getFileLookupExecutor()
+     */
+    private final ExecutorService fileLookupExecutor;
+
+    /**
      * Constructs a new MpicService with the specified configuration.
      *
      * @param dcvContext context where we can find the necessary dependencies / configuration
      */
     public MpicFileService(DcvContext dcvContext) {
         this.mpicClient = dcvContext.get(MpicClientInterface.class);
+        this.fileLookupExecutor = dcvContext.getDcvConfiguration().getFileLookupExecutor();
     }
 
     /**
      * Retrieves MPIC file details for a list of file URLs.
      * It will return the first valid and corroborated MPIC response or the first MPIC response with an error.
+     * <p>
+     * When a {@code fileLookupExecutor} is configured (and more than one URL is given), all candidate
+     * URLs are looked up concurrently: a valid result is returned as soon as any lookup finds one,
+     * regardless of which URL that is. If none are valid, the result matches the sequential
+     * path's choice - the first URL in {@code fileUrls} - regardless of which lookup happened to
+     * finish first. When no executor is configured, URLs are looked up sequentially, unchanged
+     * from the original behavior.
      *
      * @param fileUrls    List of file URLs to validate
      * @param randomValue A random value that should be included in the file content for validation
      * @return MpicFileDetails containing the MPIC details, file URL, file contents, status code, and any errors encountered
      */
     public MpicFileDetails getMpicFileDetails(List<String> fileUrls, String randomValue) {
+        if (fileLookupExecutor != null && fileUrls.size() > 1) {
+            return getMpicFileDetailsConcurrently(fileUrls, randomValue);
+        }
+        return getMpicFileDetailsSequentially(fileUrls, randomValue);
+    }
+
+    private MpicFileDetails getMpicFileDetailsSequentially(List<String> fileUrls, String randomValue) {
         MpicFileDetails firstMpicFileDetails = null;
         for (String fileUrl : fileUrls) {
             MpicFileResponse mpicFileResponse = mpicClient.getMpicFileResponse(fileUrl, randomValue);
@@ -67,6 +103,38 @@ public class MpicFileService {
     }
 
     /**
+     * Races a lookup task per candidate URL via {@link FutureUtils#race}, which owns submission,
+     * awaiting, and cancellation. The first valid (non-error) result is returned immediately;
+     * otherwise {@link #resolveFileRaceNeitherValid} reconciles the outcomes. Falls back to the
+     * sequential path if the executor rejects a submission.
+     */
+    private MpicFileDetails getMpicFileDetailsConcurrently(List<String> fileUrls, String randomValue) {
+        FutureUtils.RaceResult<MpicFileDetails> raceResult;
+        try {
+            raceResult = FutureUtils.race(fileLookupExecutor,
+                    fileUrls.stream()
+                            .<Callable<MpicFileDetails>>map(fileUrl -> () -> {
+                                MpicFileResponse mpicFileResponse = mpicClient.getMpicFileResponse(fileUrl, randomValue);
+                                return mapToMpicFileDetailsWithErrorCheck(mpicFileResponse, fileUrl);
+                            })
+                            .toList(),
+                    mpicFileDetails -> mpicFileDetails.dcvError() == null);
+        } catch (LookupSubmissionRejectedException e) {
+            // The executor (owned by the caller) is shut down or saturated. Degrade to the
+            // sequential path rather than failing outright.
+            log.warn("event_id={} message=\"File lookup executor rejected a task; using sequential lookups\"",
+                    LogEvents.FILE_LOOKUP_EXECUTOR_REJECTED, e.getCause());
+            return getMpicFileDetailsSequentially(fileUrls, randomValue);
+        }
+
+        return switch (raceResult) {
+            case FutureUtils.RaceResult.Valid<MpicFileDetails> valid -> valid.result();
+            case FutureUtils.RaceResult.NeitherValid<MpicFileDetails> neither ->
+                    resolveFileRaceNeitherValid(fileUrls, neither.outcomes(), neither.exceptions(), MpicFileDetails::fileUrl);
+        };
+    }
+
+    /**
      * Retrieves MPIC file details for a single file URL.
      * It will return the MPIC response with any associated error.
      *
@@ -82,11 +150,25 @@ public class MpicFileService {
     /**
      * Retrieves the primary file response for a list of file URLs.
      * It will return the first valid primary file response or the first response with an error.
+     * <p>
+     * When a {@code fileLookupExecutor} is configured (and more than one URL is given), all
+     * candidate URLs are looked up concurrently: a valid result is returned as soon as any lookup
+     * finds one, regardless of which URL that is. If none are valid, the result matches the
+     * sequential path's choice - the first URL in {@code fileUrls} - regardless of which lookup
+     * happened to finish first. When no executor is configured, URLs are looked up sequentially,
+     * unchanged from the original behavior.
      *
      * @param fileUrls List of file URLs to validate
      * @return PrimaryFileResponse containing the primary file response details
      */
     public PrimaryFileResponse getPrimaryOnlyFileResponse(List<String> fileUrls) {
+        if (fileLookupExecutor != null && fileUrls.size() > 1) {
+            return getPrimaryOnlyFileResponseConcurrently(fileUrls);
+        }
+        return getPrimaryOnlyFileResponseSequentially(fileUrls);
+    }
+
+    private PrimaryFileResponse getPrimaryOnlyFileResponseSequentially(List<String> fileUrls) {
         PrimaryFileResponse firstResponse = null;
         for (String fileUrl : fileUrls) {
             PrimaryFileResponse primaryFileResponse = mpicClient.getPrimaryOnlyFileResponse(fileUrl);
@@ -103,6 +185,73 @@ public class MpicFileService {
         // If we are here, there is no valid MPIC response for any of the domains
         // return the first response with an error if available
         return firstResponse;
+    }
+
+    /** Same as {@link #getMpicFileDetailsConcurrently}, racing a primary-only lookup per candidate URL. */
+    private PrimaryFileResponse getPrimaryOnlyFileResponseConcurrently(List<String> fileUrls) {
+        FutureUtils.RaceResult<PrimaryFileResponse> raceResult;
+        try {
+            raceResult = FutureUtils.race(fileLookupExecutor,
+                    fileUrls.stream()
+                            .<Callable<PrimaryFileResponse>>map(fileUrl -> () -> mpicClient.getPrimaryOnlyFileResponse(fileUrl))
+                            .toList(),
+                    primaryFileResponse -> primaryFileResponse.agentStatus() == FILE_SUCCESS);
+        } catch (LookupSubmissionRejectedException e) {
+            // The executor (owned by the caller) is shut down or saturated. Degrade to the
+            // sequential path rather than failing outright.
+            log.warn("event_id={} message=\"File lookup executor rejected a task; using sequential lookups\"",
+                    LogEvents.FILE_LOOKUP_EXECUTOR_REJECTED, e.getCause());
+            return getPrimaryOnlyFileResponseSequentially(fileUrls);
+        }
+
+        return switch (raceResult) {
+            case FutureUtils.RaceResult.Valid<PrimaryFileResponse> valid -> valid.result();
+            case FutureUtils.RaceResult.NeitherValid<PrimaryFileResponse> neither ->
+                    resolveFileRaceNeitherValid(fileUrls, neither.outcomes(), neither.exceptions(), PrimaryFileResponse::fileUrl);
+        };
+    }
+
+    /**
+     * Reconciles a race where no candidate was valid: an inconclusive outcome always wins over a
+     * collected exception (graceful degradation, logged at WARN); if every lookup threw, the
+     * first exception is propagated with the rest suppressed onto it.
+     * <p>
+     * When an inconclusive outcome is returned, it is selected by the candidate's position in
+     * {@code fileUrls} (matching the sequential path's "first URL in the list" behavior) rather
+     * than by race-finish order, so the result does not depend on executor/timing and cannot
+     * differ from the sequential path's choice for the same input.
+     *
+     * @param fileUrls the original candidate URLs, in caller-supplied order
+     * @param outcomes non-conclusive outcomes collected while racing (unordered with respect to
+     *                  {@code fileUrls})
+     * @param exceptions failures collected while racing, in finish order
+     * @param fileUrl extracts the candidate URL an outcome came from, to locate its position in
+     *                 {@code fileUrls}
+     */
+    private <T> T resolveFileRaceNeitherValid(List<String> fileUrls, List<T> outcomes,
+                                               List<RuntimeException> exceptions, Function<T, String> fileUrl) {
+        if (!outcomes.isEmpty()) {
+            if (!exceptions.isEmpty()) {
+                log.warn("event_id={} message=\"One concurrent file lookup failed; returning another lookup's result\"",
+                        LogEvents.FILE_LOOKUP_FAILED_DEGRADED, combineAsSuppressed(exceptions));
+            }
+            return outcomes.stream()
+                    .min(Comparator.comparingInt(outcome -> fileUrls.indexOf(fileUrl.apply(outcome))))
+                    .orElseThrow();
+        }
+        if (!exceptions.isEmpty()) {
+            throw combineAsSuppressed(exceptions);
+        }
+        return null;
+    }
+
+    /** Combines a list of failures into the first one, with every other one attached as suppressed. */
+    private static RuntimeException combineAsSuppressed(List<RuntimeException> exceptions) {
+        RuntimeException firstException = exceptions.get(0);
+        for (int i = 1; i < exceptions.size(); i++) {
+            firstException.addSuppressed(exceptions.get(i));
+        }
+        return firstException;
     }
 
     private MpicFileDetails mapToMpicFileDetailsWithErrorCheck(MpicFileResponse mpicFileResponse, String fileUrl) {

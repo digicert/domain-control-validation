@@ -22,7 +22,14 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -420,5 +427,60 @@ public class FileClientTest {
         assertEquals(400, fileClientResponse.getStatusCode());
         assertEquals(fileUrl, fileClientResponse.getFileUrl());
         assertEquals(DcvError.FILE_VALIDATION_CLIENT_ERROR, fileClientResponse.getDcvError());
+    }
+
+    @Test
+    void createHttpClient_concurrentFirstUse_returnsExactlyOneSharedInstance() throws InterruptedException {
+        // Regression test for a race in createHttpClient()'s lazy initialization: before the
+        // httpClient field was made volatile and the method used double-checked locking, two
+        // threads racing to initialize a fresh FileClient's httpClient on first use (e.g. via a
+        // caller-configured fileLookupExecutor submitting multiple concurrent lookups) could each
+        // construct and observe a distinct CloseableHttpClient instance, silently leaking the
+        // losing thread's underlying connection manager.
+        DcvConfiguration dcvConfiguration = new DcvConfiguration.DcvConfigurationBuilder()
+                .dnsServers(List.of("localhost"))
+                .build();
+        DcvContext freshDcvContext = spy(new DcvContext(dcvConfiguration));
+        CustomDnsResolver dummyResolver = mock(CustomDnsResolver.class);
+        when(freshDcvContext.get(CustomDnsResolver.class)).thenReturn(dummyResolver);
+
+        int threadCount = 50;
+        int trialCount = 50;
+
+        for (int trial = 0; trial < trialCount; trial++) {
+            FileClient freshFileClient = new FileClient(freshDcvContext);
+            ExecutorService executorService = Executors.newFixedThreadPool(threadCount);
+            try {
+                CountDownLatch readyLatch = new CountDownLatch(threadCount);
+                CountDownLatch startLatch = new CountDownLatch(1);
+                Set<CloseableHttpClient> observedInstances = Collections.synchronizedSet(new HashSet<>());
+
+                for (int i = 0; i < threadCount; i++) {
+                    executorService.submit(() -> {
+                        readyLatch.countDown();
+                        try {
+                            startLatch.await(5, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            return;
+                        }
+                        observedInstances.add(freshFileClient.createHttpClient());
+                    });
+                }
+
+                assertTrue(readyLatch.await(5, TimeUnit.SECONDS), "all threads should reach the starting gate");
+                // Release every thread at (as close to) the same instant as possible, to maximize
+                // contention on the very first call to createHttpClient() for this FileClient.
+                startLatch.countDown();
+                executorService.shutdown();
+                assertTrue(executorService.awaitTermination(5, TimeUnit.SECONDS), "all threads should finish promptly");
+
+                assertEquals(1, observedInstances.size(),
+                        "every concurrent caller must observe the exact same CloseableHttpClient instance " +
+                                "(trial " + trial + "); a size > 1 indicates the lazy-init race has regressed");
+            } finally {
+                executorService.shutdownNow();
+            }
+        }
     }
 }
