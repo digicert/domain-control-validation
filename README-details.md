@@ -36,6 +36,10 @@ Below is a simplified diagram illustrating the workflow of the DCV process:
 The library provides a 'DcvManager' class that can be used to perform DCV. The 'DcvManager' class has two main methods: 'prepare' and 'validate'. 
 The 'prepare' method is used to prepare the DCV process, and the 'validate' method is used to validate the DCV process.
 
+The library validates DNS names, not certificate SANs, so wildcard certificate policy belongs to the calling application, which holds the certificate context. Pass the base domain (for example `example.com`) and apply the wildcard policy to the certificate request.
+
+Wildcard domain names are controlled by `DcvConfiguration.rejectWildcardDomains(boolean)`, which defaults to `false` in this release. The default preserves each validation method's earlier behavior; individual methods may still reject wildcard input during method-specific processing, and file-validation `prepare` continues to reject it. Setting the flag to `true` rejects any name starting with `*.` at the shared boundary for DNS, email, file, and ACME with `DOMAIN_INVALID_WILDCARD_NOT_ALLOWED`. The default may change to `true` in a future major release.
+
 First, create a 'DcvConfiguration' object with the desired configuration options.
 
 ```java

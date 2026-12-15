@@ -107,6 +107,10 @@ The library (domain-control-validation) module is the core of the domain-control
 the implementation of the DCV methods and the API to interact with them. This module also contains the unit tests for the library.
 See the [library README](library/README.md) for more information.
 
+The library validates DNS names, not certificate SANs, so wildcard certificate policy belongs to the calling application. Pass the base domain (for example `example.com`) and apply the wildcard policy to the certificate request.
+
+Wildcard domain names are controlled by `DcvConfiguration.rejectWildcardDomains(boolean)`, which defaults to `false` in this release. The default preserves each validation method's earlier behavior; individual methods may still reject wildcard input during method-specific processing, and file-validation `prepare` continues to reject it. Setting the flag to `true` rejects any name starting with `*.` at the shared boundary with `DOMAIN_INVALID_WILDCARD_NOT_ALLOWED`. The default may change to `true` in a future major release, so callers should migrate by passing the base domain.
+
 Building
 --------
 run `mvn clean install` from the root of the repository to build the library and example-app.

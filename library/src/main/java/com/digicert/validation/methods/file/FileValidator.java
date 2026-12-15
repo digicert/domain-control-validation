@@ -246,7 +246,12 @@ public class FileValidator {
      * <p>
      * This method verifies the provided {@link FilePreparationRequest} to ensure that all required fields are present
      * and valid. It checks the domain name and challenge type, ensuring that the domain name is correctly formatted and
-     * does not contain wildcards.
+     * does not contain wildcards, regardless of the {@code rejectWildcardDomains} configuration.
+     * <p>
+     * Error precedence for a request that has a wildcard domain and another invalid field: when
+     * {@code rejectWildcardDomains} is enabled the wildcard is rejected first, with
+     * {@link DcvError#DOMAIN_INVALID_WILDCARD_NOT_ALLOWED}. When it is disabled the challenge type and filename checks
+     * run before the wildcard check, as in earlier releases.
      *
      * @param filePreparationRequest The File Preparation Request
      * @throws DcvException if the request is invalid. {@link InputException} when missing required fields.

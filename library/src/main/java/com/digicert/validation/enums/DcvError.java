@@ -156,10 +156,12 @@ public enum DcvError {
     DOMAIN_INVALID_TOO_LONG,
 
     /**
-     * Error indicating that wildcard domains are not allowed.
-     * This error occurs when a wildcard domain is provided on a file validation request,
-     * which is not permitted in this context. Wildcard domains are used to represent multiple subdomains,
-     * but they are not allowed for file validation purposes.
+     * Error indicating that a wildcard domain name (one starting with {@code *.}) is not allowed.
+     * This error applies to every DCV request that takes a domain name (DNS, email, file, and ACME) when
+     * {@link com.digicert.validation.DcvConfiguration.DcvConfigurationBuilder#rejectWildcardDomains(boolean)}
+     * is enabled. File-validation prepare has always rejected wildcard names. The library validates DNS names
+     * rather than certificate SANs, so wildcard certificate policy is the responsibility of the calling
+     * application, which should pass the base domain.
      */
     DOMAIN_INVALID_WILDCARD_NOT_ALLOWED,
 

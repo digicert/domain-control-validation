@@ -48,8 +48,9 @@ public class DcvManager {
      * The File Validation validator used for DCV.
      * <p>
      * This validator is responsible for performing file-based domain control validation. It checks for the presence
-     * of a request token or random value in a file to verify FQDN ownership. File validation cannot be used for
-     * wildcard domain names.
+     * of a request token or random value in a file to verify FQDN ownership. File-validation preparation always
+     * rejects wildcard domain names (leading {@code *.}); file validation and the other validators reject them when
+     * {@link com.digicert.validation.DcvConfiguration.DcvConfigurationBuilder#rejectWildcardDomains(boolean)} is enabled.
      * <p>
      * Handles 3.2.2.4.18 Agreed-Upon Change to Website v2
      */

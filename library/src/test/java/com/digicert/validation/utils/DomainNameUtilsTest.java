@@ -1,15 +1,21 @@
 package com.digicert.validation.utils;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.digicert.validation.DcvConfiguration;
 import com.digicert.validation.DcvContext;
 import com.digicert.validation.enums.DcvError;
+import com.digicert.validation.enums.LogEvents;
 import com.digicert.validation.exceptions.InputException;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.Optional;
@@ -23,6 +29,7 @@ import static org.mockito.Mockito.mock;
 class DomainNameUtilsTest {
 
     private static DomainNameUtils domainNameUtils;
+    private static DomainNameUtils strictDomainNameUtils;
     private static PslOverrideSupplier supplierWithOverrides;
 
     public record OverrideData(String domain, String tld) { }
@@ -35,6 +42,12 @@ class DomainNameUtilsTest {
                 .build();
         DcvContext dcvContext = new DcvContext(dcvConfiguration);
         domainNameUtils = new DomainNameUtils(dcvContext);
+
+        DcvConfiguration strictConfiguration = new DcvConfiguration.DcvConfigurationBuilder()
+                .pslOverrideSupplier(pslOverrideSupplier)
+                .rejectWildcardDomains(true)
+                .build();
+        strictDomainNameUtils = new DomainNameUtils(new DcvContext(strictConfiguration));
 
         // domain, what to use as tld
         List<OverrideData> overrideData = List.of(
@@ -126,6 +139,139 @@ class DomainNameUtilsTest {
     @MethodSource("provideWildcardDomainTestData")
     void removeWildCard(String domain, String expected) {
         assertEquals(expected, DomainNameUtils.removeWildCard(domain));
+    }
+
+    // -----------------------------------------------------------------------
+    // Leading wildcard — precedence and syntax characterization
+    // -----------------------------------------------------------------------
+
+    @Test
+    void validateDomainName_emptyDomain_requiredError() {
+        InputException exception = assertThrows(InputException.class, () -> domainNameUtils.validateDomainName(""));
+        assertTrue(exception.getErrors().contains(DcvError.DOMAIN_REQUIRED));
+    }
+
+    @Test
+    void validateDomainName_wildcardOverLength_tooLongErrorWins() {
+        String domain = "*." + "aaa.".repeat(64) + "example.com";
+        InputException exception = assertThrows(InputException.class, () -> domainNameUtils.validateDomainName(domain));
+        assertTrue(exception.getErrors().contains(DcvError.DOMAIN_INVALID_TOO_LONG));
+    }
+
+    static Stream<Arguments> provideNonLeadingWildcardTestData() {
+        return Stream.of(
+                Arguments.of("foo.*.example.com"),
+                Arguments.of("\uFF0A.example.com") // fullwidth asterisk, not an ASCII wildcard
+        );
+    }
+
+    @ParameterizedTest
+    @MethodSource("provideNonLeadingWildcardTestData")
+    void validateDomainName_nonLeadingWildcard_patternError(String domain) {
+        InputException exception = assertThrows(InputException.class, () -> domainNameUtils.validateDomainName(domain));
+        assertTrue(exception.getErrors().contains(DcvError.DOMAIN_INVALID_INCORRECT_NAME_PATTERN));
+    }
+
+    /** strict mode rejects a leading wildcard at the shared boundary. */
+    @Test
+    void validateDomainName_leadingWildcard_rejectedInStrictMode() {
+        InputException exception = assertThrows(InputException.class, () -> strictDomainNameUtils.validateDomainName("*.example.com"));
+        assertTrue(exception.getErrors().contains(DcvError.DOMAIN_INVALID_WILDCARD_NOT_ALLOWED));
+    }
+
+    static Stream<Arguments> provideLeadingWildcardVariants() {
+        return Stream.of(
+                Arguments.of("*.example.com"),
+                Arguments.of("*.EXAMPLE.com"),       // case variant of the name
+                Arguments.of("*.*.example.com"),     // second asterisk: still a leading wildcard
+                Arguments.of("*.foo.*.example.com"),
+                Arguments.of("*.")                   // bare prefix, nothing after it
+        );
+    }
+
+    @ParameterizedTest
+    @MethodSource("provideLeadingWildcardVariants")
+    void validateDomainName_leadingWildcardVariants_rejectedInStrictMode(String domain) {
+        InputException exception = assertThrows(InputException.class, () -> strictDomainNameUtils.validateDomainName(domain));
+        assertEquals(java.util.Set.of(DcvError.DOMAIN_INVALID_WILDCARD_NOT_ALLOWED), exception.getErrors());
+    }
+
+    @Test
+    void validateDomainName_leadingWildcard_logsInvalidDomainNameEventInStrictMode() {
+        Logger logger = (Logger) LoggerFactory.getLogger(DomainNameUtils.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            assertThrows(InputException.class, () -> strictDomainNameUtils.validateDomainName("*.example.com"));
+
+            boolean logged = appender.list.stream()
+                    .map(ILoggingEvent::getFormattedMessage)
+                    .anyMatch(message -> message.contains("event_id=" + LogEvents.INVALID_DOMAIN_NAME)
+                            && message.contains("domain=*.example.com"));
+            assertTrue(logged, "expected INVALID_DOMAIN_NAME log event for the rejected wildcard");
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    @Test
+    void validateDomainName_leadingWildcard_defaultModeAccepted() {
+        assertDoesNotThrow(() -> domainNameUtils.validateDomainName("*.example.com"));
+    }
+
+    @Test
+    void validateDomainName_leadingWildcard_controlCharactersSanitisedInLog() {
+        Logger logger = (Logger) LoggerFactory.getLogger(DomainNameUtils.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            assertThrows(InputException.class, () -> strictDomainNameUtils.validateDomainName("*.example.com\ninjected_event"));
+
+            List<String> messages = appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+            assertTrue(messages.stream().noneMatch(message -> message.contains("\n")),
+                    "no raw newline may reach the log");
+            assertTrue(messages.stream().anyMatch(message -> message.contains("domain=*.example.cominjected_event")),
+                    "control characters must be stripped from the logged domain");
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    @Test
+    void validateDomainName_tooLong_controlCharactersSanitisedInLog() {
+        String domain = "a\r\ninjected_event." + "b".repeat(300) + ".com";
+        List<String> messages = captureLogsFor(() ->
+                assertThrows(InputException.class, () -> domainNameUtils.validateDomainName(domain)));
+
+        assertTrue(messages.stream().anyMatch(m -> m.contains("event_id=" + LogEvents.INVALID_DOMAIN_LENGTH)),
+                "expected INVALID_DOMAIN_LENGTH log event");
+        assertTrue(messages.stream().noneMatch(m -> m.contains("\r") || m.contains("\n")),
+                "no raw CR/LF may reach the over-length log");
+    }
+
+    @Test
+    void validateDomainName_unicodeLineSeparatorsSanitisedInLog() {
+        List<String> messages = captureLogsFor(() ->
+                assertThrows(InputException.class, () -> strictDomainNameUtils.validateDomainName("*.example.com\u2028injected\u0085event\u2029x")));
+
+        assertTrue(messages.stream().noneMatch(m -> m.contains("\u2028") || m.contains("\u0085") || m.contains("\u2029")),
+                "Unicode line separators must be stripped from the log");
+        assertTrue(messages.stream().anyMatch(m -> m.contains("domain=*.example.cominjectedeventx")));
+    }
+
+    private List<String> captureLogsFor(Runnable action) {
+        Logger logger = (Logger) LoggerFactory.getLogger(DomainNameUtils.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            action.run();
+            return appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+        } finally {
+            logger.detachAppender(appender);
+        }
     }
 
     static Stream<Arguments> provideLDHLabelTestData() {
@@ -425,6 +571,13 @@ class DomainNameUtilsTest {
     // -----------------------------------------------------------------------
     // validateDomainOrIpAddress — invalid inputs (should throw)
     // -----------------------------------------------------------------------
+
+    @Test
+    void validateDomainOrIpAddress_leadingWildcard_rejectedInStrictMode() {
+        InputException exception = assertThrows(InputException.class,
+                () -> strictDomainNameUtils.validateDomainOrIpAddress("*.example.com"));
+        assertTrue(exception.getErrors().contains(DcvError.DOMAIN_INVALID_WILDCARD_NOT_ALLOWED));
+    }
 
     static Stream<Arguments> provideValidateDomainOrIpAddress_invalid() {
         return Stream.of(

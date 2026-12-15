@@ -204,4 +204,20 @@ class DcvConfigurationTest {
 
         assertEquals(mockValidator, config.getRequestTokenValidator());
     }
+
+    @Test
+    void rejectWildcardDomains_defaultsToFalse() {
+        DcvConfiguration config = new DcvConfiguration.DcvConfigurationBuilder().build();
+
+        assertFalse(config.isRejectWildcardDomains());
+    }
+
+    @Test
+    void rejectWildcardDomains_canBeEnabled() {
+        DcvConfiguration config = new DcvConfiguration.DcvConfigurationBuilder()
+                .rejectWildcardDomains(true)
+                .build();
+
+        assertTrue(config.isRejectWildcardDomains());
+    }
 }
