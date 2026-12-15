@@ -92,7 +92,19 @@ public enum LogEvents {
     SSL_CONTEXT_CREATION_ERROR,
 
     /** Log event indicating that a reserved/private IP address was allowed to bypass the reserved IP check due to the allowReservedIpAddresses configuration flag. */
-    RESERVED_IP_CHECK_BYPASSED;
+    RESERVED_IP_CHECK_BYPASSED,
+
+    /** Log event indicating one of two concurrent DNS lookups failed with an exception and the other lookup's result was used instead. */
+    DNS_LOOKUP_FAILED_DEGRADED,
+
+    /** Log event indicating the configured DNS lookup executor rejected a task, so the sequential lookup path was used instead. */
+    DNS_LOOKUP_EXECUTOR_REJECTED,
+
+    /** Log event indicating one of two or more concurrent file lookups failed with an exception and another lookup's result was used instead. */
+    FILE_LOOKUP_FAILED_DEGRADED,
+
+    /** Log event indicating the configured file lookup executor rejected a task, so the sequential lookup path was used instead. */
+    FILE_LOOKUP_EXECUTOR_REJECTED;
 
     /**
      * Returns the lowercase string representation of the event.

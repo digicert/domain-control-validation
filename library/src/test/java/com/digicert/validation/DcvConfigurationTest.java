@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
@@ -203,5 +205,59 @@ class DcvConfigurationTest {
         config = builder.build();
 
         assertEquals(mockValidator, config.getRequestTokenValidator());
+    }
+
+    @Test
+    void testDnsLookupExecutorDefaultsToNull() {
+        DcvConfiguration config = new DcvConfiguration.DcvConfigurationBuilder().build();
+        assertNull(config.getDnsLookupExecutor());
+    }
+
+    @Test
+    void testDnsLookupExecutorNull() {
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+                () -> new DcvConfiguration.DcvConfigurationBuilder().dnsLookupExecutor(null).build());
+        assertEquals("dnsLookupExecutor cannot be null", exception.getMessage());
+    }
+
+    @Test
+    void testDnsLookupExecutorConfigured() {
+        ExecutorService executorService = Executors.newFixedThreadPool(2);
+        try {
+            DcvConfiguration config = new DcvConfiguration.DcvConfigurationBuilder()
+                    .dnsLookupExecutor(executorService)
+                    .build();
+
+            assertEquals(executorService, config.getDnsLookupExecutor());
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    @Test
+    void testFileLookupExecutorDefaultsToNull() {
+        DcvConfiguration config = new DcvConfiguration.DcvConfigurationBuilder().build();
+        assertNull(config.getFileLookupExecutor());
+    }
+
+    @Test
+    void testFileLookupExecutorNull() {
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+                () -> new DcvConfiguration.DcvConfigurationBuilder().fileLookupExecutor(null).build());
+        assertEquals("fileLookupExecutor cannot be null", exception.getMessage());
+    }
+
+    @Test
+    void testFileLookupExecutorConfigured() {
+        ExecutorService executorService = Executors.newFixedThreadPool(2);
+        try {
+            DcvConfiguration config = new DcvConfiguration.DcvConfigurationBuilder()
+                    .fileLookupExecutor(executorService)
+                    .build();
+
+            assertEquals(executorService, config.getFileLookupExecutor());
+        } finally {
+            executorService.shutdownNow();
+        }
     }
 }

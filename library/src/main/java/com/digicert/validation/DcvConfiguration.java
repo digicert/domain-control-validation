@@ -23,6 +23,7 @@ import org.slf4j.event.Level;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
 import java.util.stream.Collectors;
 
 /**
@@ -205,6 +206,46 @@ public class DcvConfiguration {
      * {@link com.digicert.validation.enums.DcvError#IP_ADDRESS_RESERVED}.
      */
     private boolean allowReservedIpAddresses = false;
+
+    /**
+     * Optional executor used to run independent DNS lookups concurrently.
+     * <p>
+     * When {@code null} (the default), DNS validation falls back to its original sequential
+     * behavior. When set, supported methods race their candidate lookups on this executor instead
+     * and use the result of whichever completes first; the caller retains ownership of the
+     * executor's lifecycle and this library never shuts it down.
+     * <p>
+     * This library imposes no additional timeout on lookups submitted here; it relies on the
+     * configured {@link com.digicert.validation.mpic.MpicClientInterface}/downstream MPIC service
+     * to bound each lookup's latency. A virtual-thread-per-task executor is a reasonable choice,
+     * since these lookups are I/O-bound.
+     * <p>
+     * <strong>The executor must run or visibly reject (throw {@code RejectedExecutionException} for)
+     * every task submitted to it.</strong> A silently dropped lookup blocks the validation call
+     * indefinitely. In particular, do not forcibly shut it down (e.g. {@code shutdownNow()}) while
+     * validations are outstanding (prefer a graceful {@code shutdown()}), and do not use a bounded
+     * {@code ThreadPoolExecutor} with {@code DiscardPolicy} or {@code DiscardOldestPolicy}. The default
+     * {@code AbortPolicy} is safe: a rejection falls back to sequential lookups.
+     */
+    private ExecutorService dnsLookupExecutor = null;
+
+    /**
+     * Optional executor used to run independent file validation URL lookups concurrently.
+     * <p>
+     * When {@code null} (the default), file validation falls back to its original sequential
+     * behavior. When set, supported methods race their candidate lookups on this executor instead
+     * and use the result of whichever completes first; the caller retains ownership of the
+     * executor's lifecycle and this library never shuts it down.
+     * <p>
+     * This library imposes no additional timeout on lookups submitted here; it relies on the
+     * configured {@link com.digicert.validation.mpic.MpicClientInterface}/downstream MPIC service
+     * to bound each lookup's latency. A virtual-thread-per-task executor is a reasonable choice,
+     * since these lookups are I/O-bound.
+     * <p>
+     * See {@link com.digicert.validation.utils.FutureUtils#race} for the caller contract on not
+     * forcibly shutting this executor down while validations are outstanding on it.
+     */
+    private ExecutorService fileLookupExecutor = null;
 
     /** Private constructor to prevent instantiation. */
     private DcvConfiguration() {
@@ -670,6 +711,59 @@ public class DcvConfiguration {
          */
         public DcvConfigurationBuilder allowReservedIpAddresses(boolean allowReservedIpAddresses) {
             dcvConfiguration.setAllowReservedIpAddresses(allowReservedIpAddresses);
+            return this;
+        }
+
+        /**
+         * Configure the library to run independent DNS lookups concurrently using the given executor.
+         * <p>
+         * If this is never called (or called with {@code null}, which is rejected), DNS validation
+         * falls back to its original, fully sequential lookup behavior, unchanged. When configured,
+         * supported methods race their candidate lookups on this executor instead and use the result
+         * of whichever completes first.
+         * <p>
+         * No additional timeout is imposed on lookups submitted to this executor; the configured MPIC
+         * client implementation (and downstream MPIC service) are relied upon to bound the latency of
+         * each individual lookup.
+         * <p>
+         * The caller retains ownership of the executor's lifecycle; this library never shuts it down.
+         *
+         * @param dnsLookupExecutor the executor to use for concurrent DNS lookups
+         * @return the builder instance
+         * @throws IllegalArgumentException if dnsLookupExecutor is null
+         */
+        public DcvConfigurationBuilder dnsLookupExecutor(ExecutorService dnsLookupExecutor) {
+            if (dnsLookupExecutor == null) {
+                throw new IllegalArgumentException("dnsLookupExecutor cannot be null");
+            }
+            dcvConfiguration.setDnsLookupExecutor(dnsLookupExecutor);
+            return this;
+        }
+
+        /**
+         * Configure the library to run independent file validation URL lookups concurrently using the
+         * given executor.
+         * <p>
+         * If this is never called (or called with {@code null}, which is rejected), file validation
+         * falls back to its original, fully sequential lookup behavior, unchanged. When configured,
+         * supported methods race their candidate lookups on this executor instead and use the result
+         * of whichever completes first.
+         * <p>
+         * No additional timeout is imposed on lookups submitted to this executor; the configured MPIC
+         * client implementation (and downstream MPIC service) are relied upon to bound the latency of
+         * each individual lookup.
+         * <p>
+         * The caller retains ownership of the executor's lifecycle; this library never shuts it down.
+         *
+         * @param fileLookupExecutor the executor to use for concurrent file validation URL lookups
+         * @return the builder instance
+         * @throws IllegalArgumentException if fileLookupExecutor is null
+         */
+        public DcvConfigurationBuilder fileLookupExecutor(ExecutorService fileLookupExecutor) {
+            if (fileLookupExecutor == null) {
+                throw new IllegalArgumentException("fileLookupExecutor cannot be null");
+            }
+            dcvConfiguration.setFileLookupExecutor(fileLookupExecutor);
             return this;
         }
 
