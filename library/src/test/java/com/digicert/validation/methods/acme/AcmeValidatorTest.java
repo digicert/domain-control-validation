@@ -1,5 +1,6 @@
 package com.digicert.validation.methods.acme;
 
+import com.digicert.validation.DcvConfiguration;
 import com.digicert.validation.DcvContext;
 import com.digicert.validation.common.DomainValidationEvidence;
 import com.digicert.validation.common.ValidationState;
@@ -80,6 +81,16 @@ class AcmeValidatorTest {
                 .build();
     }
 
+    private AcmeValidator strictAcmeValidator() {
+        DcvContext strictContext = spy(new DcvContext(new DcvConfiguration.DcvConfigurationBuilder()
+                .rejectWildcardDomains(true)
+                .build()));
+        doCallRealMethod().when(strictContext).get(any());
+        doReturn(acmeValidationHandler).when(strictContext).get(AcmeValidationHandler.class);
+        doReturn(acmePersistentValueHandler).when(strictContext).get(AcmePersistentValueHandler.class);
+        return new AcmeValidator(strictContext);
+    }
+
     @Test
     void testAcmeValidator_validate_HappyPath() throws DcvException {
         AcmeValidationResponse acmeValidationResponse = new AcmeValidationResponse(getMpicDetails(), "_acme-challenge." + domain, null);
@@ -154,6 +165,92 @@ class AcmeValidatorTest {
                 .build();
 
         assertThrows(ValidationException.class, () -> acmeValidator.validate(expiredAcmeValidationRequest));
+    }
+
+    /** Wildcard default mode: ACME keeps its pre-change behavior for wildcard names. */
+    @Test
+    void testAcmeValidator_prepare_leadingWildcard_defaultModeAccepted() throws DcvException {
+        AcmePreparationResponse response = acmeValidator.prepare(new AcmePreparation("*.example.com"));
+        assertEquals("*.example.com", response.getDomain());
+    }
+
+    /** Wildcard strict mode: a leading wildcard is rejected at every ACME entry point. */
+    @Test
+    void testAcmeValidator_prepare_leadingWildcard_rejectedInStrictMode() {
+        AcmePreparation acmePreparation = new AcmePreparation("*.example.com");
+
+        DcvException exception = assertThrows(DcvException.class, () -> strictAcmeValidator().prepare(acmePreparation));
+        assertTrue(exception.getErrors().contains(DcvError.DOMAIN_INVALID_WILDCARD_NOT_ALLOWED));
+    }
+
+    @Test
+    void testAcmeValidator_validate_leadingWildcard_rejectedInStrictMode() {
+        AcmeValidationRequest request = AcmeValidationRequest.builder()
+                .domain("*.example.com")
+                .randomValue(randomValue)
+                .acmeThumbprint("acme-thumbprint")
+                .acmeType(AcmeType.ACME_DNS_01)
+                .validationState(new ValidationState("*.example.com", Instant.now(), DcvMethod.UNKNOWN))
+                .build();
+
+        DcvException exception = assertThrows(DcvException.class, () -> strictAcmeValidator().validate(request));
+        assertTrue(exception.getErrors().contains(DcvError.DOMAIN_INVALID_WILDCARD_NOT_ALLOWED));
+        verifyNoInteractions(acmeValidationHandler);
+    }
+
+    @Test
+    void testAcmeValidator_validate_leadingWildcard_defaultModePreservesBehavior() throws DcvException {
+        AcmeValidationRequest request = AcmeValidationRequest.builder()
+                .domain("*.example.com")
+                .randomValue(randomValue)
+                .acmeThumbprint("acme-thumbprint")
+                .acmeType(AcmeType.ACME_DNS_01)
+                .validationState(new ValidationState("*.example.com", Instant.now(), DcvMethod.UNKNOWN))
+                .build();
+        AcmeValidationResponse response = new AcmeValidationResponse(
+                getMpicDetails(), "_acme-challenge.example.com", null);
+        when(acmeValidationHandler.validate(request)).thenReturn(response);
+
+        DomainValidationEvidence evidence = acmeValidator.validate(request);
+
+        assertEquals("*.example.com", evidence.getDomain());
+        verify(acmeValidationHandler).validate(request);
+    }
+
+    @Test
+    void testAcmeValidator_validatePersistentDns_leadingWildcard_rejectedInStrictMode() {
+        AcmeDnsPersistValidationRequest request = AcmeDnsPersistValidationRequest.builder()
+                .domain("*.example.com")
+                .accountUri("https://ca.example/acct/123")
+                .accountThumbprints(java.util.List.of("NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"))
+                .validationState(new ValidationState("*.example.com", Instant.now(), DcvMethod.BR_3_2_2_4_22))
+                .build();
+
+        DcvException exception = assertThrows(DcvException.class, () -> strictAcmeValidator().validatePersistentDns(request));
+        assertTrue(exception.getErrors().contains(DcvError.DOMAIN_INVALID_WILDCARD_NOT_ALLOWED));
+        verifyNoInteractions(acmePersistentValueHandler);
+    }
+
+    @Test
+    void testAcmeValidator_validatePersistentDns_leadingWildcard_defaultModePreservesBehavior() throws DcvException {
+        AcmeDnsPersistValidationRequest request = AcmeDnsPersistValidationRequest.builder()
+                .domain("*.example.com")
+                .accountUri("https://ca.example/acct/123")
+                .accountThumbprints(java.util.List.of("NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"))
+                .validationState(new ValidationState("*.example.com", Instant.now(), DcvMethod.BR_3_2_2_4_22))
+                .build();
+        AcmePersistentTxtResponse txtResponse = AcmePersistentTxtResponse.builder()
+                .matchedThumbprint("NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs")
+                .matchedIssuerDomain("authority.example")
+                .build();
+        AcmeDnsPersistValidationResponse response = new AcmeDnsPersistValidationResponse(
+                getMpicDetails(), "_validation-persist.example.com", txtResponse);
+        when(acmePersistentValueHandler.validate(request)).thenReturn(response);
+
+        DomainValidationEvidence evidence = acmeValidator.validatePersistentDns(request);
+
+        assertEquals("*.example.com", evidence.getDomain());
+        verify(acmePersistentValueHandler).validate(request);
     }
 
     @Test

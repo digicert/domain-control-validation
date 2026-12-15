@@ -26,9 +26,10 @@ import static com.ibm.icu.text.IDNA.NONTRANSITIONAL_TO_UNICODE;
  * Utility class for domain name validation and manipulation.
  * <p>
  * This class provides various utility methods for validating and manipulating domain names.
- * It includes methods for checking the validity of domain names and labels, removing wildcard prefixes,
- * and determining the base domain and parent domains. The class also handles special cases such as
- * reserved LDH labels and IDNA (Internationalized Domain Names in Applications) processing.
+ * It includes methods for checking the validity of domain names and labels, rejecting leading wildcard
+ * ({@code *.}) domain names when configured, and determining the base domain and parent domains. The class also
+ * handles special cases such as reserved LDH labels and IDNA (Internationalized Domain Names in Applications)
+ * processing.
  */
 @Slf4j
 public class DomainNameUtils {
@@ -102,6 +103,14 @@ public class DomainNameUtils {
     private final boolean allowReservedIpAddresses;
 
     /**
+     * Whether a leading wildcard ({@code *.}) domain name is rejected at every DCV request boundary.
+     * <p>
+     * Sourced from {@link com.digicert.validation.DcvConfiguration.DcvConfigurationBuilder#rejectWildcardDomains(boolean)}.
+     * When {@code false}, the wildcard is stripped as in earlier releases.
+     */
+    private final boolean rejectWildcardDomains;
+
+    /**
      * Constructs a new DomainNameUtils with the specified DcvContext.
      *
      * @param dcvContext context where we can find the needed dependencies and configuration
@@ -109,13 +118,17 @@ public class DomainNameUtils {
     public DomainNameUtils(DcvContext dcvContext) {
         this.pslOverrideSupplier = dcvContext.get(PslOverrideSupplier.class);
         this.allowReservedIpAddresses = dcvContext.getDcvConfiguration().isAllowReservedIpAddresses();
+        this.rejectWildcardDomains = dcvContext.getDcvConfiguration().isRejectWildcardDomains();
     }
 
     /**
      * Validates the given domain name.
      * <p>
      * This method validates the provided domain name by checking its length, format, and reserved LDH labels.
-     * It also ensures that the domain name is under a valid public suffix.
+     * It also ensures that the domain name is under a valid public suffix. A domain name starting with {@code *.}
+     * is rejected with {@link DcvError#DOMAIN_INVALID_WILDCARD_NOT_ALLOWED} when
+     * {@link com.digicert.validation.DcvConfiguration.DcvConfigurationBuilder#rejectWildcardDomains(boolean)} is
+     * enabled; otherwise the prefix is stripped as in earlier releases.
      *
      * @param domainName the domain name to validate
      * @throws InputException if the domain name is invalid
@@ -126,19 +139,24 @@ public class DomainNameUtils {
         }
 
         if (domainName.length() > MAX_DOMAIN_LENGTH) {
-            log.info("event_id={} domain={} length={}", LogEvents.INVALID_DOMAIN_LENGTH, truncateDomainName(domainName), domainName.length());
+            log.info("event_id={} domain={} length={}", LogEvents.INVALID_DOMAIN_LENGTH, sanitiseDomainName(domainName), domainName.length());
             throw new InputException(DcvError.DOMAIN_INVALID_TOO_LONG);
+        }
+
+        if (rejectWildcardDomains && domainName.startsWith("*.")) {
+            logInvalidDomain(LogEvents.INVALID_DOMAIN_NAME, domainName);
+            throw new InputException(DcvError.DOMAIN_INVALID_WILDCARD_NOT_ALLOWED);
         }
 
         String nonWildCardDomain = removeWildCard(domainName);
 
         if (!domainMatchesRegex(nonWildCardDomain)) {
-            log.info("event_id={} domain={}", LogEvents.INVALID_DOMAIN_NAME, domainName);
+            logInvalidDomain(LogEvents.INVALID_DOMAIN_NAME, domainName);
             throw new InputException(DcvError.DOMAIN_INVALID_INCORRECT_NAME_PATTERN);
         }
 
         if (domainContainsInvalidReservedLDHLabel(nonWildCardDomain)) {
-            log.info("event_id={} domain={}", LogEvents.INVALID_RESERVED_LDH_LABEL, domainName);
+            logInvalidDomain(LogEvents.INVALID_RESERVED_LDH_LABEL, domainName);
             throw new InputException(DcvError.DOMAIN_INVALID_BAD_LDH_LABEL);
         }
 
@@ -154,6 +172,21 @@ public class DomainNameUtils {
      */
     private String truncateDomainName(String domainName) {
         return domainName.length() > MAX_DOMAIN_LENGTH + 10 ? domainName.substring(0, MAX_DOMAIN_LENGTH + 10) + "..." : domainName;
+    }
+
+    /**
+     * Logs a rejected domain with a sanitised value.
+     */
+    private void logInvalidDomain(LogEvents event, String domainName) {
+        log.info("event_id={} domain={}", event, sanitiseDomainName(domainName));
+    }
+
+    /**
+     * Removes control characters from caller-supplied input before it reaches the log.
+     */
+    private String sanitiseDomainName(String domainName) {
+        // Bound the attacker-controlled input first, then strip control characters and Unicode line separators.
+        return truncateDomainName(domainName).replaceAll("[\\r\\n\\p{Cntrl}\u0085\u2028\u2029]", "");
     }
 
     /**

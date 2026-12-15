@@ -1,5 +1,6 @@
 package com.digicert.validation.methods.file;
 
+import com.digicert.validation.DcvConfiguration;
 import com.digicert.validation.DcvContext;
 import com.digicert.validation.challenges.BasicRequestTokenData;
 import com.digicert.validation.common.DomainValidationEvidence;
@@ -40,6 +41,24 @@ class FileValidatorTest {
         doReturn(fileValidationHandler).when(dcvContext).get(FileValidationHandler.class);
 
         fileValidator = new FileValidator(dcvContext);
+    }
+
+    private FileValidator strictFileValidator() {
+        DcvContext strictContext = spy(new DcvContext(new DcvConfiguration.DcvConfigurationBuilder()
+                .rejectWildcardDomains(true)
+                .build()));
+        doCallRealMethod().when(strictContext).get(any());
+        doReturn(fileValidationHandler).when(strictContext).get(FileValidationHandler.class);
+        return new FileValidator(strictContext);
+    }
+
+    private FileValidationRequest leadingWildcardFileValidationRequest() {
+        return FileValidationRequest.builder()
+                .domain("*.example.com")
+                .randomValue(defaultRandomValue)
+                .challengeType(ChallengeType.RANDOM_VALUE)
+                .validationState(new ValidationState("*.example.com", Instant.now(), DcvMethod.BR_3_2_2_4_18))
+                .build();
     }
 
     @Test
@@ -230,6 +249,68 @@ class FileValidatorTest {
     void fileValidationPreparationResponse_InvalidCustomFilename() {
         FilePreparationRequest filePreparationRequest = new FilePreparationRequest("example.com", "invalid*filename.txt", ChallengeType.RANDOM_VALUE);
         assertThrows(IllegalArgumentException.class, () -> fileValidator.prepare(filePreparationRequest));
+    }
+
+    @Test
+    void prepare_leadingWildcard_rejectedWithWildcardError() {
+        FilePreparationRequest request = new FilePreparationRequest("*.example.com");
+        InputException exception = assertThrows(InputException.class, () -> fileValidator.prepare(request));
+        assertTrue(exception.getErrors().contains(DcvError.DOMAIN_INVALID_WILDCARD_NOT_ALLOWED));
+    }
+
+    // Error precedence for a wildcard domain combined with another invalid field in file prepare.
+    // Default mode keeps the pre-existing order (challenge type and filename checks fire before the wildcard check).
+    // Strict mode rejects the wildcard first, at the shared domain validation.
+
+    @Test
+    void prepare_leadingWildcardWithMissingChallengeType_reportsChallengeTypeRequiredInDefaultMode() {
+        FilePreparationRequest request = new FilePreparationRequest("*.example.com", null, null);
+        InputException exception = assertThrows(InputException.class, () -> fileValidator.prepare(request));
+        assertTrue(exception.getErrors().contains(DcvError.CHALLENGE_TYPE_REQUIRED));
+        assertFalse(exception.getErrors().contains(DcvError.DOMAIN_INVALID_WILDCARD_NOT_ALLOWED));
+    }
+
+    @Test
+    void prepare_leadingWildcardWithMissingChallengeType_reportsWildcardErrorInStrictMode() {
+        FilePreparationRequest request = new FilePreparationRequest("*.example.com", null, null);
+        InputException exception = assertThrows(InputException.class, () -> strictFileValidator().prepare(request));
+        assertTrue(exception.getErrors().contains(DcvError.DOMAIN_INVALID_WILDCARD_NOT_ALLOWED));
+        assertFalse(exception.getErrors().contains(DcvError.CHALLENGE_TYPE_REQUIRED));
+    }
+
+    @Test
+    void prepare_leadingWildcardWithInvalidFilename_keepsFilenameErrorInDefaultModeAndWildcardErrorInStrictMode() {
+        FilePreparationRequest request = new FilePreparationRequest("*.example.com", "invalid*filename.txt", ChallengeType.RANDOM_VALUE);
+        assertThrows(IllegalArgumentException.class, () -> fileValidator.prepare(request));
+        InputException exception = assertThrows(InputException.class, () -> strictFileValidator().prepare(request));
+        assertTrue(exception.getErrors().contains(DcvError.DOMAIN_INVALID_WILDCARD_NOT_ALLOWED));
+    }
+
+    /** Wildcard default mode: file validate keeps its pre-change behavior; file prepare still rejects. */
+    @Test
+    void validate_leadingWildcard_acceptedInDefaultMode() throws DcvException {
+        FileValidationRequest request = leadingWildcardFileValidationRequest();
+        FileValidationResponse response = FileValidationResponse.builder()
+                .isValid(true)
+                .domain("*.example.com")
+                .fileUrl("http://example.com/.well-known/pki-validation/fileauth.txt")
+                .challengeType(ChallengeType.RANDOM_VALUE)
+                .validRandomValue(defaultRandomValue)
+                .build();
+        when(fileValidationHandler.validate(request)).thenReturn(response);
+
+        DomainValidationEvidence evidence = fileValidator.validate(request);
+
+        assertEquals("*.example.com", evidence.getDomain());
+        verify(fileValidationHandler).validate(request);
+    }
+
+    @Test
+    void validate_leadingWildcard_rejectedInStrictMode() {
+        InputException exception = assertThrows(InputException.class,
+                () -> strictFileValidator().validate(leadingWildcardFileValidationRequest()));
+        assertTrue(exception.getErrors().contains(DcvError.DOMAIN_INVALID_WILDCARD_NOT_ALLOWED));
+        verifyNoInteractions(fileValidationHandler);
     }
 
     @Test

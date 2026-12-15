@@ -206,6 +206,12 @@ public class DcvConfiguration {
      */
     private boolean allowReservedIpAddresses = false;
 
+    /**
+     * Reject wildcard domain names (leading {@code *.}) at every DCV request boundary when enabled.
+     * Defaults to {@code false}; may change to {@code true} in a future major release.
+     */
+    private boolean rejectWildcardDomains = false;
+
     /** Private constructor to prevent instantiation. */
     private DcvConfiguration() {
         // Private constructor to prevent instantiation
@@ -670,6 +676,26 @@ public class DcvConfiguration {
          */
         public DcvConfigurationBuilder allowReservedIpAddresses(boolean allowReservedIpAddresses) {
             dcvConfiguration.setAllowReservedIpAddresses(allowReservedIpAddresses);
+            return this;
+        }
+
+        /**
+         * Reject wildcard domain names (those starting with {@code *.}) at every DCV request boundary.
+         * <p>
+         * Defaults to {@code false}, preserving each validation method's earlier behavior. Individual methods may
+         * still reject wildcard input during method-specific processing, and file-validation {@code prepare} always
+         * rejects it. When {@code true}, all DCV requests reject a leading {@code *.} at the shared boundary with
+         * {@link com.digicert.validation.enums.DcvError#DOMAIN_INVALID_WILDCARD_NOT_ALLOWED}.
+         * <p>
+         * The default may change to {@code true} in a future major release. Pass the base domain and apply wildcard
+         * policy to the certificate request.
+         *
+         * @param rejectWildcardDomains {@code true} to reject wildcard domain names at the shared boundary;
+         *                              {@code false} (default) to preserve earlier method behavior
+         * @return the builder instance
+         */
+        public DcvConfigurationBuilder rejectWildcardDomains(boolean rejectWildcardDomains) {
+            dcvConfiguration.setRejectWildcardDomains(rejectWildcardDomains);
             return this;
         }
 

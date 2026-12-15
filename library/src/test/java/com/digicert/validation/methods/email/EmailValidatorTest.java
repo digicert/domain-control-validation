@@ -1,13 +1,17 @@
 package com.digicert.validation.methods.email;
 
+import com.digicert.validation.DcvConfiguration;
 import com.digicert.validation.DcvContext;
 import com.digicert.validation.common.DomainValidationEvidence;
 import com.digicert.validation.common.ValidationState;
 import com.digicert.validation.enums.DcvError;
 import com.digicert.validation.enums.DcvMethod;
 import com.digicert.validation.exceptions.DcvException;
+import com.digicert.validation.exceptions.InputException;
 import com.digicert.validation.exceptions.PreparationException;
 import com.digicert.validation.methods.email.prepare.*;
+import com.digicert.validation.methods.email.prepare.provider.DnsCaaEmailProvider;
+import com.digicert.validation.methods.email.prepare.provider.DnsTxtEmailProvider;
 import com.digicert.validation.methods.email.prepare.provider.EmailProvider;
 import com.digicert.validation.methods.email.validate.EmailValidationRequest;
 import com.digicert.validation.mpic.MpicDetails;
@@ -41,6 +45,16 @@ class EmailValidatorTest {
         emailConstructedProvider = mock(EmailProvider.class);
 
         emailValidator = new EmailValidator(emailDnsTxtProvider, emailDnsCaaProvider, emailConstructedProvider);
+    }
+
+    private EmailValidator strictEmailValidator() {
+        DcvContext strictContext = spy(new DcvContext(new DcvConfiguration.DcvConfigurationBuilder()
+                .rejectWildcardDomains(true)
+                .build()));
+        doCallRealMethod().when(strictContext).get(any());
+        doReturn(emailDnsTxtProvider).when(strictContext).get(DnsTxtEmailProvider.class);
+        doReturn(emailDnsCaaProvider).when(strictContext).get(DnsCaaEmailProvider.class);
+        return new EmailValidator(strictContext);
     }
 
     @Test
@@ -115,6 +129,58 @@ class EmailValidatorTest {
         assertEquals(randomValue, evidence.getRandomValue());
         assertEquals(emailSource.getDcvMethod(), evidence.getDcvMethod());
         assertEquals(Instant.now().getEpochSecond(), evidence.getValidationDate().getEpochSecond(), 1);
+    }
+
+    /** Wildcard default mode: email keeps its pre-change behavior for wildcard names. */
+    @Test
+    void testPrepare_leadingWildcard_defaultModeAccepted() throws DcvException {
+        Set<EmailDnsDetails> emails = Set.of(new EmailDnsDetails("test@example.com", "example.com"));
+        MpicDetails mpicDetails = new MpicDetails(true, "primary-agent-id", 2, 2, DnssecDetails.notChecked(), Map.of(), null);
+        when(emailConstructedProvider.findEmailsForDomain("*.example.com"))
+                .thenReturn(new EmailDetails(emails, mpicDetails));
+
+        EmailPreparationResponse response = emailValidator.prepare(
+                new EmailPreparation("*.example.com", EmailSource.CONSTRUCTED));
+        assertEquals("*.example.com", response.domain());
+    }
+
+    /** Wildcard strict mode: a leading wildcard is rejected before any email provider is consulted. */
+    @Test
+    void testPrepare_leadingWildcard_rejectedInStrictMode() {
+        EmailPreparation emailPreparation = new EmailPreparation("*.example.com", EmailSource.CONSTRUCTED);
+
+        InputException exception = assertThrows(InputException.class, () -> strictEmailValidator().prepare(emailPreparation));
+        assertTrue(exception.getErrors().contains(DcvError.DOMAIN_INVALID_WILDCARD_NOT_ALLOWED));
+        verifyNoInteractions(emailDnsTxtProvider, emailDnsCaaProvider, emailConstructedProvider);
+    }
+
+    @Test
+    void testValidate_leadingWildcard_rejectedInStrictMode() {
+        EmailValidationRequest emailValidationRequest = EmailValidationRequest.builder()
+                .domain("*.example.com")
+                .emailSource(EmailSource.CONSTRUCTED)
+                .randomValue("some-really-long-random-value")
+                .emailAddress("test@example.com")
+                .validationState(new ValidationState("*.example.com", Instant.now(), DcvMethod.BR_3_2_2_4_4))
+                .build();
+
+        InputException exception = assertThrows(InputException.class, () -> strictEmailValidator().validate(emailValidationRequest));
+        assertTrue(exception.getErrors().contains(DcvError.DOMAIN_INVALID_WILDCARD_NOT_ALLOWED));
+    }
+
+    @Test
+    void testValidate_leadingWildcard_defaultModePreservesBehavior() throws DcvException {
+        EmailValidationRequest request = EmailValidationRequest.builder()
+                .domain("*.example.com")
+                .emailSource(EmailSource.CONSTRUCTED)
+                .randomValue("some-really-long-random-value")
+                .emailAddress("test@example.com")
+                .validationState(new ValidationState("*.example.com", Instant.now(), DcvMethod.BR_3_2_2_4_4))
+                .build();
+
+        DomainValidationEvidence evidence = emailValidator.validate(request);
+
+        assertEquals("*.example.com", evidence.getDomain());
     }
 
     @Test

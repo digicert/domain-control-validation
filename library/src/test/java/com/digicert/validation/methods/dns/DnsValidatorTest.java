@@ -1,5 +1,6 @@
 package com.digicert.validation.methods.dns;
 
+import com.digicert.validation.DcvConfiguration;
 import com.digicert.validation.DcvContext;
 import com.digicert.validation.challenges.BasicRequestTokenData;
 import com.digicert.validation.common.DomainValidationEvidence;
@@ -78,6 +79,26 @@ class DnsValidatorTest {
             return invocation.callRealMethod();
         }).when(dcvContext).get(any());
         dnsValidator = new DnsValidator(dcvContext);
+    }
+
+    private DnsValidator strictDnsValidator() {
+        DcvContext strictContext = spy(new DcvContext(new DcvConfiguration.DcvConfigurationBuilder()
+                .rejectWildcardDomains(true)
+                .build()));
+        doAnswer(invocation -> {
+            Class<?> classType = invocation.getArgument(0);
+            if (classType == RandomValueHandler.class) {
+                return randomValueHandler;
+            }
+            if (classType == RequestTokenHandler.class) {
+                return requestTokenHandler;
+            }
+            if (classType == PersistentValueHandler.class) {
+                return persistentValueHandler;
+            }
+            return invocation.callRealMethod();
+        }).when(strictContext).get(any());
+        return new DnsValidator(strictContext);
     }
 
     @ParameterizedTest
@@ -184,6 +205,64 @@ class DnsValidatorTest {
         assertEquals(expectedExceptionDnssecDetails, exception.getDnssecDetails());
 
         verifyDispatchedOnlyTo(ChallengeType.RANDOM_VALUE, request);
+    }
+
+    @Test
+    void testDnsValidator_prepare_leadingWildcard_defaultModeKeepsPreChangeError() {
+        InputException exception = assertThrows(InputException.class, () -> dnsValidator.prepare(
+                new DnsPreparation("*.example.com", DnsType.TXT, ChallengeType.RANDOM_VALUE)));
+        assertEquals(DcvError.DOMAIN_INVALID_INCORRECT_NAME_PATTERN, exception.getErrors().iterator().next());
+    }
+
+    @Test
+    void testDnsValidator_prepare_leadingWildcard_rejectedInStrictMode() {
+        DcvException exception = assertThrows(DcvException.class, () -> strictDnsValidator()
+                .prepare(new DnsPreparation("*.example.com", DnsType.TXT, ChallengeType.RANDOM_VALUE)));
+        assertTrue(exception.getErrors().contains(DcvError.DOMAIN_INVALID_WILDCARD_NOT_ALLOWED));
+    }
+
+    @Test
+    void testDnsValidator_validate_leadingWildcard_rejectedInStrictMode() {
+        ValidationState state = new ValidationState("*.example.com", Instant.now(), DcvMethod.BR_3_2_2_4_7);
+        DnsValidationRequest request = DnsValidationRequest.builder()
+                .domain("*.example.com")
+                .dnsType(DnsType.TXT)
+                .challengeType(ChallengeType.RANDOM_VALUE)
+                .randomValue("some-really-long-random-value")
+                .validationState(state)
+                .build();
+
+        InputException exception = assertThrows(InputException.class, () -> strictDnsValidator().validate(request));
+        assertTrue(exception.getErrors().contains(DcvError.DOMAIN_INVALID_WILDCARD_NOT_ALLOWED));
+        verifyNoInteractions(randomValueHandler, requestTokenHandler, persistentValueHandler);
+    }
+
+    @Test
+    void testDnsValidator_validate_leadingWildcard_defaultModePreservesBehavior() throws DcvException {
+        ValidationState state = new ValidationState("*.example.com", Instant.now(), DcvMethod.BR_3_2_2_4_7);
+        DnsValidationRequest request = DnsValidationRequest.builder()
+                .domain("*.example.com")
+                .dnsType(DnsType.TXT)
+                .challengeType(ChallengeType.RANDOM_VALUE)
+                .randomValue(randomValue)
+                .validationState(state)
+                .build();
+        DnsValidationResponse response = new DnsValidationResponse(true,
+                getMpicDetails(),
+                "*.example.com",
+                "*.example.com",
+                DnsType.TXT,
+                randomValue,
+                null,
+                null,
+                Set.of());
+        when(randomValueHandler.validate(request)).thenReturn(response);
+
+        DomainValidationEvidence evidence = dnsValidator.validate(request);
+
+        assertEquals("*.example.com", evidence.getDomain());
+        verify(randomValueHandler).validate(request);
+        verifyNoInteractions(requestTokenHandler, persistentValueHandler);
     }
 
     static Stream<Arguments> provideInvalidDnsValidationRequests() {
