@@ -37,9 +37,6 @@ public class DomainNameUtils {
     /** Domain name labels consist of up to 63 letters, numbers, and hyphens, but cannot start or end with a hyphen. */
     private static final String DOMAIN_LABEL_REGEX = "([a-zA-Z0-9]([a-zA-Z0-9\\-]{0,61}[a-zA-Z0-9])?)";
 
-    /** Control characters and Unicode line separators that must not reach logs. */
-    private static final Pattern LOG_UNSAFE_CHARS = Pattern.compile("[\\p{Cntrl}\u0085\u2028\u2029]");
-
     /** Pattern for a domain label. */
     private static final Pattern DOMAIN_LABEL_PATTERN = Pattern.compile("^" + DOMAIN_LABEL_REGEX + "$");
 
@@ -188,7 +185,8 @@ public class DomainNameUtils {
      * Removes control characters from caller-supplied input before it reaches the log.
      */
     private String sanitiseDomainName(String domainName) {
-        return truncateDomainName(LOG_UNSAFE_CHARS.matcher(domainName).replaceAll(""));
+        // Bound the attacker-controlled input first, then strip control characters and Unicode line separators.
+        return truncateDomainName(domainName).replaceAll("[\\r\\n\\p{Cntrl}\u0085\u2028\u2029]", "");
     }
 
     /**

@@ -252,6 +252,19 @@ class DomainNameUtilsTest {
     }
 
     @Test
+    void validateDomainName_tooLong_logValueIsBoundedAndSanitisedForHugeInput() {
+        // Control characters just inside and just outside the truncation window; the rest is far beyond it.
+        String domain = "a".repeat(260) + "\r\n" + "b".repeat(1_000_000);
+        List<String> messages = captureLogsFor(() ->
+                assertThrows(InputException.class, () -> domainNameUtils.validateDomainName(domain)));
+
+        String logged = messages.stream().filter(m -> m.contains("event_id=" + LogEvents.INVALID_DOMAIN_LENGTH))
+                .findFirst().orElseThrow();
+        assertTrue(logged.length() < 400, "the logged value must be bounded, was " + logged.length());
+        assertTrue(logged.chars().noneMatch(c -> c == '\r' || c == '\n'), "no raw CR/LF may reach the log");
+    }
+
+    @Test
     void validateDomainName_unicodeLineSeparatorsSanitisedInLog() {
         List<String> messages = captureLogsFor(() ->
                 assertThrows(InputException.class, () -> strictDomainNameUtils.validateDomainName("*.example.com\u2028injected\u0085event\u2029x")));
